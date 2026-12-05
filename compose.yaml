@@ -1,0 +1,22 @@
+services:
+  jenkins:
+    build:
+      context: ./jenkins
+    image: jenkins-flask-cicd:local
+    container_name: jenkins-cicd
+    # Local trusted lab only: the Docker socket gives host Docker control.
+    user: root
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - cicd
+    restart: unless-stopped
+volumes:
+  jenkins_home:
+    name: flask-cicd-jenkins-home
+networks:
+  cicd:
+    name: flask-cicd-network
