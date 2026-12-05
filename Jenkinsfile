@@ -8,7 +8,6 @@ pipeline {
         timeout(time: 30, unit: 'MINUTES')
     }
 
-    // The first build enables automatic polling of GitHub every ~2 minutes.
     triggers {
         pollSCM('H/2 * * * *')
     }
@@ -16,7 +15,6 @@ pipeline {
     environment {
         IMAGE_NAME = 'flask-cicd'
         APP_CONTAINER = 'flask-cicd-app'
-        APP_NETWORK = 'flask-cicd-network'
         APP_VOLUME = 'flask-cicd-data'
     }
 
@@ -33,18 +31,25 @@ pipeline {
 
         stage('2 - Install dependencies') {
             steps {
-                sh '''
-                    python3 -m venv .venv
-                    .venv/bin/python -m pip install -r requirements-dev.txt
+                powershell '''
+                    $ErrorActionPreference = 'Stop'
+                    python --version
+                    if ($LASTEXITCODE -ne 0) { throw 'Python is not available to Jenkins.' }
+                    python -m venv .venv
+                    if ($LASTEXITCODE -ne 0) { throw 'Virtual environment creation failed.' }
+                    & ./.venv/Scripts/python.exe -m pip install -r requirements-dev.txt
+                    if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
                 '''
             }
         }
 
         stage('3 - Run Pytest') {
             steps {
-                sh '''
-                    mkdir -p reports
-                    .venv/bin/python -m pytest -v --junitxml=reports/pytest.xml
+                powershell '''
+                    $ErrorActionPreference = 'Stop'
+                    New-Item -ItemType Directory -Path reports -Force | Out-Null
+                    & ./.venv/Scripts/python.exe -m pytest -v --junitxml=reports/pytest.xml
+                    if ($LASTEXITCODE -ne 0) { throw 'Pytest failed.' }
                 '''
             }
             post {
@@ -62,7 +67,13 @@ pipeline {
                         env.IMAGE_REF = "${env.DH_USER}/${env.IMAGE_NAME}:build-${env.BUILD_NUMBER}-${env.GIT_SHORT}"
                     }
                 }
-                sh 'docker build --tag "$IMAGE_REF" .'
+                powershell '''
+                    $ErrorActionPreference = 'Stop'
+                    docker version
+                    if ($LASTEXITCODE -ne 0) { throw 'Docker engine is not available to Jenkins.' }
+                    docker build --tag $env:IMAGE_REF .
+                    if ($LASTEXITCODE -ne 0) { throw 'Docker build failed.' }
+                '''
             }
         }
 
@@ -70,12 +81,16 @@ pipeline {
             steps {
                 withCredentials([usernamePassword(credentialsId: 'dockerhub-credentials',
                     usernameVariable: 'DH_USER', passwordVariable: 'DH_TOKEN')]) {
-                    sh '''
-                        set +x
-                        export DOCKER_CONFIG=$(mktemp -d)
-                        trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-                        printf '%s' "$DH_TOKEN" | docker login --username "$DH_USER" --password-stdin
-                        docker push "$IMAGE_REF"
+                    powershell '''
+                        $ErrorActionPreference = 'Stop'
+                        $env:DH_TOKEN | docker login --username $env:DH_USER --password-stdin
+                        if ($LASTEXITCODE -ne 0) { throw 'Docker Hub login failed.' }
+                        try {
+                            docker push $env:IMAGE_REF
+                            if ($LASTEXITCODE -ne 0) { throw 'Docker push failed.' }
+                        } finally {
+                            docker logout | Out-Null
+                        }
                     '''
                 }
             }
@@ -85,14 +100,20 @@ pipeline {
             steps {
                 withCredentials([usernamePassword(credentialsId: 'dockerhub-credentials',
                     usernameVariable: 'DH_USER', passwordVariable: 'DH_TOKEN')]) {
-                    sh '''
-                        set +x
-                        export DOCKER_CONFIG=$(mktemp -d)
-                        trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-                        printf '%s' "$DH_TOKEN" | docker login --username "$DH_USER" --password-stdin
-                        docker image rm "$IMAGE_REF"
-                        docker pull "$IMAGE_REF"
-                        docker image inspect --format='{{json .RepoDigests}}' "$IMAGE_REF"
+                    powershell '''
+                        $ErrorActionPreference = 'Stop'
+                        $env:DH_TOKEN | docker login --username $env:DH_USER --password-stdin
+                        if ($LASTEXITCODE -ne 0) { throw 'Docker Hub login failed.' }
+                        try {
+                            docker image rm $env:IMAGE_REF
+                            if ($LASTEXITCODE -ne 0) { throw 'Local image removal failed.' }
+                            docker pull $env:IMAGE_REF
+                            if ($LASTEXITCODE -ne 0) { throw 'Docker pull failed.' }
+                            docker image inspect --format '{{json .RepoDigests}}' $env:IMAGE_REF
+                            if ($LASTEXITCODE -ne 0) { throw 'Docker image inspection failed.' }
+                        } finally {
+                            docker logout | Out-Null
+                        }
                     '''
                 }
             }
@@ -100,37 +121,41 @@ pipeline {
 
         stage('7 - Deploy container') {
             steps {
-                sh '''
-                    docker network inspect "$APP_NETWORK" > /dev/null
-                    docker volume create "$APP_VOLUME"
-                    if docker container inspect "$APP_CONTAINER" > /dev/null 2>&1; then
-                        docker rm -f "$APP_CONTAINER"
-                    fi
-                    docker run -d --name "$APP_CONTAINER" \
-                        --network "$APP_NETWORK" \
-                        --publish 127.0.0.1:5000:5000 \
-                        --mount "type=volume,source=$APP_VOLUME,target=/data" \
-                        --restart unless-stopped \
-                        "$IMAGE_REF"
+                powershell '''
+                    $ErrorActionPreference = 'Stop'
+                    docker volume create $env:APP_VOLUME
+                    if ($LASTEXITCODE -ne 0) { throw 'Docker volume creation failed.' }
+                    $containers = docker container ls -a --format '{{.Names}}'
+                    if ($LASTEXITCODE -ne 0) { throw 'Docker container listing failed.' }
+                    if ($containers -contains $env:APP_CONTAINER) {
+                        docker rm -f $env:APP_CONTAINER
+                        if ($LASTEXITCODE -ne 0) { throw 'Old container removal failed.' }
+                    }
+                    docker run -d --name $env:APP_CONTAINER --publish 127.0.0.1:5000:5000 --mount "type=volume,source=$env:APP_VOLUME,target=/data" --restart unless-stopped $env:IMAGE_REF
+                    if ($LASTEXITCODE -ne 0) { throw 'Docker deployment failed.' }
                 '''
             }
         }
 
         stage('8 - Verify application') {
             steps {
-                sh '''
-                    for attempt in $(seq 1 30); do
-                        if curl -fsS --max-time 3 "http://$APP_CONTAINER:5000/health" \
-                            | python3 -c 'import sys,json; sys.exit(0 if json.load(sys.stdin).get("status") == "ok" else 1)' \
-                            && curl -fsS --max-time 3 -o /dev/null "http://$APP_CONTAINER:5000/"; then
-                            echo "SUCCESS: health endpoint and home page are operational."
-                            exit 0
-                        fi
-                        sleep 2
-                    done
-                    docker logs --tail 100 "$APP_CONTAINER" || true
-                    echo "ERROR: application verification failed."
-                    exit 1
+                powershell '''
+                    $ErrorActionPreference = 'Stop'
+                    for ($attempt = 1; $attempt -le 30; $attempt++) {
+                        try {
+                            $health = Invoke-RestMethod -Uri 'http://127.0.0.1:5000/health' -TimeoutSec 3
+                            $home = Invoke-WebRequest -Uri 'http://127.0.0.1:5000/' -UseBasicParsing -TimeoutSec 3
+                            if ($health.status -eq 'ok' -and $home.StatusCode -eq 200) {
+                                Write-Host 'SUCCESS: health endpoint and home page are operational.'
+                                exit 0
+                            }
+                        } catch {
+                            Write-Host "Application not ready (attempt $attempt/30)."
+                        }
+                        Start-Sleep -Seconds 2
+                    }
+                    docker logs --tail 100 $env:APP_CONTAINER
+                    throw 'Application verification failed.'
                 '''
             }
         }
