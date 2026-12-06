@@ -83,7 +83,24 @@ pipeline {
                     usernameVariable: 'DH_USER', passwordVariable: 'DH_TOKEN')]) {
                     powershell '''
                         $ErrorActionPreference = 'Stop'
-                        $env:DH_TOKEN | docker login --username $env:DH_USER --password-stdin
+                        # Python forwards the token directly to Docker stdin.
+                        $loginScript = @'
+import os
+import subprocess
+import sys
+
+user = os.environ.get("DH_USER", "").strip()
+token = os.environ.get("DH_TOKEN", "").strip()
+if not user or not token:
+    sys.exit("Docker Hub credentials are missing.")
+print("Docker Hub credentials loaded; values are not displayed.", flush=True)
+result = subprocess.run(
+    ["docker.exe", "login", "--username", user, "--password-stdin"],
+    input=token.encode("utf-8")
+)
+sys.exit(result.returncode)
+'@
+                        $loginScript | & ./.venv/Scripts/python.exe -
                         if ($LASTEXITCODE -ne 0) { throw 'Docker Hub login failed.' }
                         try {
                             docker push $env:IMAGE_REF
@@ -102,7 +119,24 @@ pipeline {
                     usernameVariable: 'DH_USER', passwordVariable: 'DH_TOKEN')]) {
                     powershell '''
                         $ErrorActionPreference = 'Stop'
-                        $env:DH_TOKEN | docker login --username $env:DH_USER --password-stdin
+                        # Python forwards the token directly to Docker stdin.
+                        $loginScript = @'
+import os
+import subprocess
+import sys
+
+user = os.environ.get("DH_USER", "").strip()
+token = os.environ.get("DH_TOKEN", "").strip()
+if not user or not token:
+    sys.exit("Docker Hub credentials are missing.")
+print("Docker Hub credentials loaded; values are not displayed.", flush=True)
+result = subprocess.run(
+    ["docker.exe", "login", "--username", user, "--password-stdin"],
+    input=token.encode("utf-8")
+)
+sys.exit(result.returncode)
+'@
+                        $loginScript | & ./.venv/Scripts/python.exe -
                         if ($LASTEXITCODE -ne 0) { throw 'Docker Hub login failed.' }
                         try {
                             docker image rm $env:IMAGE_REF
