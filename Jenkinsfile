@@ -175,21 +175,40 @@ sys.exit(result.returncode)
             steps {
                 powershell '''
                     $ErrorActionPreference = 'Stop'
-                    for ($attempt = 1; $attempt -le 30; $attempt++) {
-                        try {
-                            $health = Invoke-RestMethod -Uri 'http://127.0.0.1:5000/health' -TimeoutSec 3
-                            $home = Invoke-WebRequest -Uri 'http://127.0.0.1:5000/' -UseBasicParsing -TimeoutSec 3
-                            if ($health.status -eq 'ok' -and $home.StatusCode -eq 200) {
-                                Write-Host 'SUCCESS: health endpoint and home page are operational.'
-                                exit 0
-                            }
-                        } catch {
-                            Write-Host "Application not ready (attempt $attempt/30)."
-                        }
-                        Start-Sleep -Seconds 2
+                    $verifyScript = @'
+import json
+import time
+import urllib.request
+
+base_url = "http://127.0.0.1:5000"
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+for attempt in range(1, 31):
+    try:
+        with opener.open(base_url + "/health", timeout=3) as response:
+            health_code = response.status
+            health_data = json.load(response)
+        with opener.open(base_url + "/", timeout=3) as response:
+            home_code = response.status
+
+        if health_code == 200 and isinstance(health_data, dict) and health_data.get("status") == "ok" and home_code == 200:
+            print("SUCCESS: /health HTTP 200, status=ok; / HTTP 200.", flush=True)
+            break
+
+        print(f"Attempt {attempt}/30: health={health_code}, body={health_data!r}, home={home_code}", flush=True)
+    except (OSError, ValueError) as error:
+        print(f"Attempt {attempt}/30: {error}", flush=True)
+
+    if attempt < 30:
+        time.sleep(2)
+else:
+    print("Application verification failed after 30 attempts.", flush=True)
+    raise SystemExit(1)
+'@
+                    $verifyScript | & ./.venv/Scripts/python.exe -
+                    if ($LASTEXITCODE -ne 0) {
+                        throw 'Application verification failed. See the diagnostic messages above.'
                     }
-                    docker logs --tail 100 $env:APP_CONTAINER
-                    throw 'Application verification failed.'
                 '''
             }
         }
